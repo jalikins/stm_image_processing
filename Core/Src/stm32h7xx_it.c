@@ -56,6 +56,7 @@
 
 /* External variables --------------------------------------------------------*/
 extern DMA_HandleTypeDef hdma_dcmi;
+extern DCMI_HandleTypeDef hdcmi;
 /* USER CODE BEGIN EV */
 
 /* USER CODE END EV */
@@ -84,7 +85,7 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
-
+//
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {
@@ -226,6 +227,38 @@ void EXTI15_10_IRQHandler(void)
   /* USER CODE END EXTI15_10_IRQn 1 */
 }
 
-/* USER CODE BEGIN 1 */
+/**
+  * @brief This function handles DCMI global interrupt.
+  */
+void DCMI_IRQHandler(void)
+{
+  /* USER CODE BEGIN DCMI_IRQn 0 */
 
+  /* USER CODE END DCMI_IRQn 0 */
+  HAL_DCMI_IRQHandler(&hdcmi);
+  /* USER CODE BEGIN DCMI_IRQn 1 */
+
+  /* USER CODE END DCMI_IRQn 1 */
+}
+
+/* USER CODE BEGIN 1 */
+//__attribute__((naked)) void HardFault_Handler(void)
+//{
+//  __asm volatile(
+//    "tst   lr, #4        \n"
+//    "ite   eq            \n"
+//    "mrseq r0, msp       \n"
+//    "mrsne r0, psp       \n"
+//    "b     HardFault_C   \n");
+//}
+//
+//void HardFault_C(uint32_t *sp)
+//{
+//  volatile uint32_t pc   = sp[6];        /* where it was executing */
+//  volatile uint32_t lr   = sp[5];        /* who called that function */
+//  volatile uint32_t cfsr = SCB->CFSR;
+//  (void)pc; (void)lr; (void)cfsr;
+//  __BKPT(0);                             /* debugger stops here: inspect pc / lr */
+//  while (1) {}
+//}
 /* USER CODE END 1 */

@@ -18,11 +18,12 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "ov2640.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "stdio.h"
+#include "string.h"
+#include "ov2640.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -32,7 +33,23 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+# define DEV_ADR (uint16_t) 0x30
 
+#define IMG_W        320
+#define IMG_H        240
+#define FRAME_BYTES  (IMG_W * IMG_H * 2)   /* RGB565 */
+
+__attribute__((section(".camera_buf"), aligned(32)))
+static uint8_t frame_buf[FRAME_BYTES];
+
+static volatile uint8_t  frame_done  = 0;   /* 1 = done, 2 = error */
+static volatile uint32_t vsync_count = 0;
+static volatile uint32_t line_count  = 0;
+
+void HAL_DCMI_FrameEventCallback(DCMI_HandleTypeDef *h) { frame_done = 1; }
+void HAL_DCMI_VsyncEventCallback(DCMI_HandleTypeDef *h) { vsync_count++; }
+void HAL_DCMI_LineEventCallback(DCMI_HandleTypeDef *h)  { line_count++; }
+void HAL_DCMI_ErrorCallback(DCMI_HandleTypeDef *h)      { frame_done = 2; }
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -52,7 +69,7 @@ I2C_HandleTypeDef hi2c1;
 UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
-
+uint32_t i = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -69,6 +86,44 @@ static void MX_I2C1_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+static volatile uint32_t dcmi_err = 0, dma_err = 0;
+
+static int capture_frame(void)
+{
+  // fill frame with default values and cleans data in dcache
+  memset(frame_buf, 0xAA, FRAME_BYTES);
+  SCB_CleanDCache_by_Addr((uint32_t *)frame_buf, FRAME_BYTES);
+
+  // stop any previous DCMI capture and start new DCMI DMA
+  frame_done = 0;
+  HAL_DCMI_Stop(&hdcmi);
+  if (HAL_DCMI_Start_DMA(&hdcmi, DCMI_MODE_SNAPSHOT, (uint32_t)frame_buf, FRAME_BYTES / 4) != HAL_OK) {
+	  return -1;
+  }
+
+
+  __HAL_DCMI_ENABLE_IT(&hdcmi, DCMI_IT_LINE | DCMI_IT_VSYNC);
+
+  // checks if frame is captured in 2000 timer ticks
+  uint32_t t0 = HAL_GetTick();
+  while (!frame_done && (HAL_GetTick() - t0) < 2000) {
+
+  }
+
+  // error check assignment
+  dcmi_err = hdcmi.ErrorCode;
+  dma_err  = hdma_dcmi.ErrorCode;
+
+  //stop DCMI capture if there's an error
+  if (!frame_done)
+  {
+	  HAL_DCMI_Stop(&hdcmi);
+  }
+
+  // forces clean update of d cache
+  SCB_InvalidateDCache_by_Addr((uint32_t *)frame_buf, FRAME_BYTES);
+  return (frame_done == 1) ? 0 : -1;
+}
 /* USER CODE END 0 */
 
 /**
@@ -79,7 +134,8 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+	SCB_EnableICache();
+	SCB_EnableDCache();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -105,6 +161,21 @@ int main(void)
   MX_DCMI_Init();
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
+  uint16_t cam_id = ov2640_ReadID(0x60);  // get camera id
+  if (cam_id != 0x26) Error_Handler(); // check if camera ID is correct
+
+  // initialize camera register table
+  ov2640_Init(0x60, CAMERA_R320x240);
+
+  CAMERA_IO_Write(0x60, 0xFF, 0x00);   // reset image mode
+  CAMERA_IO_Write(0x60, 0xDA, 0x08);   // set image mode to RGB 565
+
+  HAL_Delay(300);
+
+
+  for (int n = 0; n < 5; n++) capture_frame();   // capture and ignore first 5 frames
+
+
 
   /* USER CODE END 2 */
 
@@ -118,12 +189,13 @@ int main(void)
   /* USER CODE BEGIN BSP */
 
   /* -- Sample board code to send message over COM1 port ---- */
-  printf("Welcome to STM32 world !\n\r");
+//  printf("Welcome to STM32 world !\n\r");
 
   /* -- Sample board code to switch on leds ---- */
   BSP_LED_On(LED_GREEN);
   BSP_LED_On(LED_YELLOW);
   BSP_LED_On(LED_RED);
+
 
   /* USER CODE END BSP */
 
@@ -141,6 +213,10 @@ int main(void)
       BSP_LED_Toggle(LED_GREEN);
       BSP_LED_Toggle(LED_YELLOW);
       BSP_LED_Toggle(LED_RED);
+
+      int ok = capture_frame();
+      BSP_LED_Toggle(LED_GREEN);
+      __NOP();   /* breakpoint here: check ok == 0, then dump the buffer */
 
       /* ..... Perform your action ..... */
     }
@@ -199,6 +275,7 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+  HAL_RCC_MCOConfig(RCC_MCO1, RCC_MCO1SOURCE_HSI, RCC_MCODIV_4);
 }
 
 /**
@@ -219,7 +296,7 @@ static void MX_DCMI_Init(void)
   hdcmi.Instance = DCMI;
   hdcmi.Init.SynchroMode = DCMI_SYNCHRO_HARDWARE;
   hdcmi.Init.PCKPolarity = DCMI_PCKPOLARITY_RISING;
-  hdcmi.Init.VSPolarity = DCMI_VSPOLARITY_HIGH;
+  hdcmi.Init.VSPolarity = DCMI_VSPOLARITY_LOW;
   hdcmi.Init.HSPolarity = DCMI_HSPOLARITY_LOW;
   hdcmi.Init.CaptureRate = DCMI_CR_ALL_FRAME;
   hdcmi.Init.ExtendedDataMode = DCMI_EXTEND_DATA_8B;
@@ -357,6 +434,7 @@ static void MX_DMA_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
   /* USER CODE BEGIN MX_GPIO_Init_1 */
 
   /* USER CODE END MX_GPIO_Init_1 */
@@ -367,8 +445,15 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOH_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
-  __HAL_RCC_GPIOG_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  /*Configure GPIO pin : PA8 */
+  GPIO_InitStruct.Pin = GPIO_PIN_8;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.Alternate = GPIO_AF0_MCO;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
