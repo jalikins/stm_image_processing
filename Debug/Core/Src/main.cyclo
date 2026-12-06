@@ -1,5 +1,9 @@
-../Core/Src/main.c:67:5:main	3
-../Core/Src/main.c:155:6:SystemClock_Config	4
-../Core/Src/main.c:206:13:MX_GPIO_Init	1
-../Core/Src/main.c:230:6:BSP_PB_Callback	2
-../Core/Src/main.c:242:6:Error_Handler	1
+../Core/Src/main.c:97:12:capture_frame	6
+../Core/Src/main.c:55:6:HAL_DCMI_FrameEventCallback	1
+../Core/Src/main.c:56:6:HAL_DCMI_VsyncEventCallback	1
+../Core/Src/main.c:57:6:HAL_DCMI_LineEventCallback	1
+../Core/Src/main.c:58:6:HAL_DCMI_ErrorCallback	1
+../Core/Src/main.c:326:6:SystemClock_Config	4
+../Core/Src/main.c:223:5:main	18
+../Core/Src/main.c:573:6:BSP_PB_Callback	2
+../Core/Src/main.c:585:6:Error_Handler	1

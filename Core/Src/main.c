@@ -38,9 +38,15 @@
 #define IMG_W        320
 #define IMG_H        240
 #define FRAME_BYTES  (IMG_W * IMG_H * 2)   /* RGB565 */
+#define GRAY_BYTES   (IMG_W * IMG_H)
+#define EDGE_THRESH  100 // will need to change
 
 __attribute__((section(".camera_buf"), aligned(32)))
 static uint8_t frame_buf[FRAME_BYTES];
+
+// edge detection
+static uint8_t gray_buf[GRAY_BYTES];
+static uint8_t edge_buf[GRAY_BYTES];
 
 static volatile uint8_t  frame_done  = 0;   /* 1 = done, 2 = error */
 static volatile uint32_t vsync_count = 0;
@@ -124,6 +130,90 @@ static int capture_frame(void)
   SCB_InvalidateDCache_by_Addr((uint32_t *)frame_buf, FRAME_BYTES);
   return (frame_done == 1) ? 0 : -1;
 }
+
+static void rgb565_to_gray(const uint8_t *src_rgb565, uint8_t *dst_gray)
+{
+	/* TODO:
+	   * 1. Loop over all pixels (i = 0 to w * h - 1).
+	   * 2. Reconstruct the 16-bit pixel from 2 bytes (remember OV2640 is big-endian:
+	   *    high byte is src_rgb565[2*i], low byte is src_rgb565[2*i + 1]).
+	   * 3. Unpack R (5 bits), G (6 bits), B (5 bits) and scale each to 0..255
+	   *    (same bit-shifts used in read_image.py).
+	   * 4. Convert to 8-bit luminance using integer math (avoid floats):
+	   *      standard:  (77 * r + 150 * g + 29 * b) >> 8
+	   *      or fast:   (r + 2 * g + b) >> 2
+	   * 5. Store result in dst_gray[i].
+	   */
+
+
+	for (int i = 0; i < GRAY_BYTES - 1; i++) {
+		// each pixel goes as R (5 bits), G (6 bits), B (5 bits)
+		uint16_t pixel = ((uint16_t)src_rgb565[2 * i] << 8) | src_rgb565[2 * i + 1]; // combine the two bytes
+
+		// now seperate the colors
+
+		uint32_t r = ((pixel >> 11) & 0x1F) << 3;
+		uint32_t g = ((pixel >> 5) & 0x1F) << 2;
+		uint32_t b = ((pixel) & 0x1F) << 3;
+
+		// now use the formula and keep whole numbers so cpu has easier time
+
+		dst_gray[i] = (uint8_t)((77 * r + 150 * g + 29 * b) >> 8);
+	}
+}
+
+static void sobel_edges(const uint8_t *src_gray, uint8_t *dst_edge)
+{
+  /* TODO:
+   * 1. Clear dst_edge (or explicitly set the 1-pixel border rows/cols to 0).
+   * 2. Nested loops for interior pixels:
+   *      y from 1 to (h - 2)
+   *      x from 1 to (w - 2)
+   * 3. For each (x, y), read the 3x3 neighborhood from src_gray
+   *    (index helper: src_gray[y * w + x]).
+   * 4. Compute signed int32_t gx and gy using the kernels above.
+   * 5. Compute gradient magnitude:
+   *      - Fast MCU approximation (L1 norm): abs(gx) + abs(gy)
+   *      - Avoid sqrtf() unless you specifically need exact Euclidean magnitude.
+   * 6. Output either:
+   *      - Grayscale edge strength: clamp mag to 255
+   *      - Binary edge map: (mag > EDGE_THRESH) ? 255 : 0
+   * 7. Write to dst_edge[y * w + x].
+   */
+	memset(dst_edge, 0, GRAY_BYTES);
+
+	  for (uint32_t y = 1; y < (IMG_H - 1); y++)
+	  {
+		uint32_t row_prev = (y - 1) * IMG_W;
+		uint32_t row_curr = y * IMG_W;
+		uint32_t row_next = (y + 1) * IMG_W;
+
+		for (uint32_t x = 1; x < (IMG_W - 1); x++)
+		{
+		  int32_t p00 = src_gray[row_prev + (x - 1)];
+		  int32_t p01 = src_gray[row_prev + x];
+		  int32_t p02 = src_gray[row_prev + (x + 1)];
+
+		  int32_t p10 = src_gray[row_curr + (x - 1)];
+		  int32_t p12 = src_gray[row_curr + (x + 1)];
+
+		  int32_t p20 = src_gray[row_next + (x - 1)];
+		  int32_t p21 = src_gray[row_next + x];
+		  int32_t p22 = src_gray[row_next + (x + 1)];
+
+		  int32_t gx = (-p00 + p02) - (2 * p10) + (2 * p12) - p20 + p22;
+		  int32_t gy = -p00 - (2 * p01) - p02 + p20 + (2 * p21) + p22;
+
+		  int32_t abs_gx = (gx < 0) ? -gx : gx;
+		  int32_t abs_gy = (gy < 0) ? -gy : gy;
+		  int32_t mag = abs_gx + abs_gy;
+
+		  /* Binary edge map; swap to clamped mag if you want grayscale edge strength */
+		  dst_edge[row_curr + x] = (mag > EDGE_THRESH) ? 255U : 0U;
+		}
+	  }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -201,35 +291,27 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+  static const uint8_t sync_hdr[4] = {0xAA, 0x55, 0xAA, 0x55}; // 4 byte header to keep python aligned
   while (1)
   {
 
     /* -- Sample board code for User push-button in interrupt mode ---- */
-    if (BspButtonState == BUTTON_PRESSED)
-    {
-      /* Update button state */
-      BspButtonState = BUTTON_RELEASED;
-      /* -- Sample board code to toggle leds ---- */
-      BSP_LED_Toggle(LED_GREEN);
-      BSP_LED_Toggle(LED_YELLOW);
-      BSP_LED_Toggle(LED_RED);
+	  if (capture_frame() == 0)
+	      {
+	        rgb565_to_gray(frame_buf, gray_buf);
+	        //sobel_edges(gray_buf, edge_buf);
 
-      int ok = capture_frame();
-      if (ok == 0)
-            {
-              uint32_t offset = 0;
-              while (offset < FRAME_BYTES)
-              {
-                uint16_t chunk = (FRAME_BYTES - offset > 32768) ? 32768 : (uint16_t)(FRAME_BYTES - offset);
-                HAL_UART_Transmit(&huart3, &frame_buf[offset], chunk, HAL_MAX_DELAY);
-                offset += chunk;
-              }
-            }
-      BSP_LED_Toggle(LED_GREEN);
-      __NOP();   /* breakpoint here: check ok == 0, then dump the buffer */
+	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
-      /* ..... Perform your action ..... */
-    }
+	        uint32_t offset = 0;
+	        while (offset < GRAY_BYTES)
+	        {
+	          uint16_t chunk = (GRAY_BYTES - offset > 32768) ? 32768 : (uint16_t)(GRAY_BYTES - offset);
+	          HAL_UART_Transmit(&huart3, &gray_buf[offset], chunk, HAL_MAX_DELAY);
+	          offset += chunk;
+	        }
+	        BSP_LED_Toggle(LED_GREEN);
+	      }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -252,7 +334,7 @@ void SystemClock_Config(void)
 
   /** Configure the main internal regulator output voltage
   */
-  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE2);
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
   while(!__HAL_PWR_GET_FLAG(PWR_FLAG_VOSRDY)) {}
 
@@ -262,7 +344,16 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   RCC_OscInitStruct.HSIState = RCC_HSI_DIV1;
   RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+  RCC_OscInitStruct.PLL.PLLM = 4;
+  RCC_OscInitStruct.PLL.PLLN = 50;
+  RCC_OscInitStruct.PLL.PLLP = 2;
+  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.PLL.PLLR = 2;
+  RCC_OscInitStruct.PLL.PLLRGE = RCC_PLL1VCIRANGE_3;
+  RCC_OscInitStruct.PLL.PLLVCOSEL = RCC_PLL1VCOWIDE;
+  RCC_OscInitStruct.PLL.PLLFRACN = 0;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -273,15 +364,15 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2
                               |RCC_CLOCKTYPE_D3PCLK1|RCC_CLOCKTYPE_D1PCLK1;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.SYSCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.AHBCLKDivider = RCC_HCLK_DIV1;
-  RCC_ClkInitStruct.APB3CLKDivider = RCC_APB3_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_APB1_DIV1;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_APB2_DIV1;
-  RCC_ClkInitStruct.APB4CLKDivider = RCC_APB4_DIV1;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_HCLK_DIV2;
+  RCC_ClkInitStruct.APB3CLKDivider = RCC_APB3_DIV2;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_APB1_DIV2;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_APB2_DIV2;
+  RCC_ClkInitStruct.APB4CLKDivider = RCC_APB4_DIV2;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
   {
     Error_Handler();
   }
@@ -341,7 +432,7 @@ static void MX_I2C1_Init(void)
 
   /* USER CODE END I2C1_Init 1 */
   hi2c1.Instance = I2C1;
-  hi2c1.Init.Timing = 0x10707DBC;
+  hi2c1.Init.Timing = 0x10C0ECFF;
   hi2c1.Init.OwnAddress1 = 0;
   hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
   hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;

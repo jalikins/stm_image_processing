@@ -11,6 +11,7 @@ RM := rm -rf
 -include sources.mk
 -include Drivers/STM32H7xx_HAL_Driver/Src/subdir.mk
 -include Drivers/BSP/STM32H7xx_Nucleo/subdir.mk
+-include Drivers/BSP/Components/ov2640/subdir.mk
 -include Core/Startup/subdir.mk
 -include Core/Src/subdir.mk
 -include objects.mk
@@ -61,8 +62,8 @@ all: main-build
 main-build: STM_tinyML.elf secondary-outputs
 
 # Tool invocations
-STM_tinyML.elf STM_tinyML.map: $(OBJS) $(USER_OBJS) /home/rohanbendapudi/STM32CubeIDE/workspace_2.2.0/STM_tinyML/STM32H753ZITX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
-	arm-none-eabi-gcc -o "STM_tinyML.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m7 -T"/home/rohanbendapudi/STM32CubeIDE/workspace_2.2.0/STM_tinyML/STM32H753ZITX_FLASH.ld" --specs=nosys.specs -Wl,-Map="STM_tinyML.map" -Wl,--gc-sections -static --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
+STM_tinyML.elf STM_tinyML.map: $(OBJS) $(USER_OBJS) /home/jlikins/Documents/stm_image_processing/STM32H753ZITX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
+	arm-none-eabi-gcc -o "STM_tinyML.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m7 -T"/home/jlikins/Documents/stm_image_processing/STM32H753ZITX_FLASH.ld" --specs=nosys.specs -Wl,-Map="STM_tinyML.map" -Wl,--gc-sections -static --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
 	@echo 'Finished building target: $@'
 	@echo ' '
 
