@@ -91,8 +91,8 @@ static volatile uint32_t dcmi_err = 0, dma_err = 0;
 static int capture_frame(void)
 {
   // fill frame with default values and cleans data in dcache
-  memset(frame_buf, 0xAA, FRAME_BYTES);
-  SCB_CleanDCache_by_Addr((uint32_t *)frame_buf, FRAME_BYTES);
+//  memset(frame_buf, 0xAA, FRAME_BYTES);
+//  SCB_CleanDCache_by_Addr((uint32_t *)frame_buf, FRAME_BYTES);
 
   // stop any previous DCMI capture and start new DCMI DMA
   frame_done = 0;
@@ -102,7 +102,7 @@ static int capture_frame(void)
   }
 
 
-  __HAL_DCMI_ENABLE_IT(&hdcmi, DCMI_IT_LINE | DCMI_IT_VSYNC);
+  //__HAL_DCMI_ENABLE_IT(&hdcmi, DCMI_IT_LINE | DCMI_IT_VSYNC); //For debugging
 
   // checks if frame is captured in 2000 timer ticks
   uint32_t t0 = HAL_GetTick();
@@ -215,6 +215,16 @@ int main(void)
       BSP_LED_Toggle(LED_RED);
 
       int ok = capture_frame();
+      if (ok == 0)
+            {
+              uint32_t offset = 0;
+              while (offset < FRAME_BYTES)
+              {
+                uint16_t chunk = (FRAME_BYTES - offset > 32768) ? 32768 : (uint16_t)(FRAME_BYTES - offset);
+                HAL_UART_Transmit(&huart3, &frame_buf[offset], chunk, HAL_MAX_DELAY);
+                offset += chunk;
+              }
+            }
       BSP_LED_Toggle(LED_GREEN);
       __NOP();   /* breakpoint here: check ok == 0, then dump the buffer */
 
@@ -379,7 +389,7 @@ static void MX_USART3_UART_Init(void)
 
   /* USER CODE END USART3_Init 1 */
   huart3.Instance = USART3;
-  huart3.Init.BaudRate = 115200;
+  huart3.Init.BaudRate = 2000000;
   huart3.Init.WordLength = UART_WORDLENGTH_8B;
   huart3.Init.StopBits = UART_STOPBITS_1;
   huart3.Init.Parity = UART_PARITY_NONE;
