@@ -49,10 +49,18 @@ static uint8_t gray_buf[GRAY_BYTES];
 static uint8_t edge_buf[GRAY_BYTES];
 
 // frame count
+static uint32_t start = 0;
 static uint32_t frame_count = 0;
 static volatile uint32_t now = 0;
 static volatile uint32_t time_elapsed = 0;
 static volatile float fps = 0;
+
+// transfer buffer
+static volatile char tx[MAX_STR_LEN];
+
+// data transfer header
+static const uint8_t sync_hdr[4] = {0xAA, 0x55, 0xAA, 0x55}; // 4 byte header to keep python aligned
+static const uint8_t fps_header[4]   = {0xAA, 0x55, 0xAA, 0x66};
 
 
 static volatile uint8_t  frame_done  = 0;   /* 1 = done, 2 = error */
@@ -79,6 +87,8 @@ DMA_HandleTypeDef hdma_dcmi;
 
 I2C_HandleTypeDef hi2c1;
 
+TIM_HandleTypeDef htim7;
+
 UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
@@ -92,6 +102,7 @@ static void MX_DMA_Init(void);
 static void MX_USART3_UART_Init(void);
 static void MX_DCMI_Init(void);
 static void MX_I2C1_Init(void);
+static void MX_TIM7_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -100,6 +111,24 @@ static void MX_I2C1_Init(void);
 /* USER CODE BEGIN 0 */
 
 static volatile uint32_t dcmi_err = 0, dma_err = 0;
+
+static void calculate_fps(void) {
+	  // calculate FPS
+	  now = HAL_GetTick();
+	  time_elapsed = now - start;
+
+	  if (time_elapsed > 0) {
+		  fps = (float) (frame_count*1000) / time_elapsed;
+		  int whole = (int) fps;
+		  int frac =(int)((fps - whole) * 100);
+		  uint8_t len8 = (uint8_t)strlen(tx);
+
+		  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
+		  HAL_UART_Transmit(&huart3, (uint8_t *) fps_header, 4, HAL_MAX_DELAY);
+		  HAL_UART_Transmit(&huart3, &len8, 1, HAL_MAX_DELAY);
+		  HAL_UART_Transmit(&huart3, (uint8_t *) tx, strlen(tx), HAL_MAX_DELAY);
+	  }
+}
 
 static int capture_frame(void)
 {
@@ -137,7 +166,7 @@ static int capture_frame(void)
   SCB_InvalidateDCache_by_Addr((uint32_t *)frame_buf, FRAME_BYTES);
   return (frame_done == 1) ? 0 : -1;
 }
-
+__attribute__((optimize("O3")))
 static void rgb565_to_gray(const uint8_t *src_rgb565, uint8_t *dst_gray)
 {
 	/* TODO:
@@ -169,6 +198,7 @@ static void rgb565_to_gray(const uint8_t *src_rgb565, uint8_t *dst_gray)
 	}
 }
 
+__attribute__((optimize("O3")))
 static void sobel_edges(const uint8_t *src_gray, uint8_t *dst_edge)
 {
   /* TODO:
@@ -233,7 +263,6 @@ int main(void)
   /* USER CODE BEGIN 1 */
 	SCB_EnableICache();
 	SCB_EnableDCache();
-	char tx[MAX_STR_LEN];
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -258,6 +287,7 @@ int main(void)
   MX_USART3_UART_Init();
   MX_DCMI_Init();
   MX_I2C1_Init();
+  MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
   uint16_t cam_id = ov2640_ReadID(0x60);  // get camera id
   if (cam_id != 0x26) Error_Handler(); // check if camera ID is correct
@@ -269,10 +299,7 @@ int main(void)
   CAMERA_IO_Write(0x60, 0xDA, 0x08);   // set image mode to RGB 565
 
   HAL_Delay(300);
-
-
-  for (int n = 0; n < 5; n++) capture_frame();   // capture and ignore first 5 frames
-
+  __HAL_TIM_CLEAR_FLAG(&htim7, TIM_FLAG_UPDATE);
 
 
   /* USER CODE END 2 */
@@ -299,9 +326,8 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  static const uint8_t sync_hdr[4] = {0xAA, 0x55, 0xAA, 0x55}; // 4 byte header to keep python aligned
-  static const uint8_t fps_header[4]   = {0xAA, 0x55, 0xAA, 0x66};
-  uint32_t start = HAL_GetTick();
+  HAL_TIM_Base_Start_IT(&htim7);
+  start = HAL_GetTick();
   while (1)
   {
 
@@ -311,34 +337,20 @@ int main(void)
 	        rgb565_to_gray(frame_buf, gray_buf);
 	        sobel_edges(gray_buf, edge_buf);
 
-	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
+//	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
 	        uint32_t offset = 0;
 	        while (offset < GRAY_BYTES)
 	        {
 	          uint16_t chunk = (GRAY_BYTES - offset > 32768) ? 32768 : (uint16_t)(GRAY_BYTES - offset);
-	          HAL_UART_Transmit(&huart3, &edge_buf[offset], chunk, HAL_MAX_DELAY);
+//	          HAL_UART_Transmit(&huart3, &edge_buf[offset], chunk, HAL_MAX_DELAY);
 	          offset += chunk;
 	        }
 	        BSP_LED_Toggle(LED_GREEN);
 	        frame_count++;
 	      }
 
-	  // calculate FPS
-	  now = HAL_GetTick();
-	  time_elapsed = now - start;
 
-	  if (time_elapsed > 0) {
-		  fps = (float) (frame_count*1000) / time_elapsed;
-		  int whole = (int) fps;
-		  int frac =(int)((fps - whole) * 100);
-		  uint8_t len8 = (uint8_t)strlen(tx);
-
-		  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
-		  HAL_UART_Transmit(&huart3, (uint8_t *) fps_header, 4, HAL_MAX_DELAY);
-		  HAL_UART_Transmit(&huart3, &len8, 1, HAL_MAX_DELAY);
-		  HAL_UART_Transmit(&huart3, (uint8_t *) tx, strlen(tx), HAL_MAX_DELAY);
-	  }
 
     /* USER CODE END WHILE */
 
@@ -493,6 +505,44 @@ static void MX_I2C1_Init(void)
 }
 
 /**
+  * @brief TIM7 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM7_Init(void)
+{
+
+  /* USER CODE BEGIN TIM7_Init 0 */
+
+  /* USER CODE END TIM7_Init 0 */
+
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM7_Init 1 */
+
+  /* USER CODE END TIM7_Init 1 */
+  htim7.Instance = TIM7;
+  htim7.Init.Prescaler = 20000 - 1;
+  htim7.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim7.Init.Period = 65535;
+  htim7.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  if (HAL_TIM_Base_Init(&htim7) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim7, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM7_Init 2 */
+
+  /* USER CODE END TIM7_Init 2 */
+
+}
+
+/**
   * @brief USART3 Initialization Function
   * @param None
   * @retval None
@@ -580,7 +630,7 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pin = GPIO_PIN_8;
   GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
   GPIO_InitStruct.Alternate = GPIO_AF0_MCO;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
@@ -591,6 +641,14 @@ static void MX_GPIO_Init(void)
 
 /* USER CODE BEGIN 4 */
 
+
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  if (htim->Instance == TIM7)
+  {
+	  calculate_fps();
+  }
+}
 /* USER CODE END 4 */
 
 /**
