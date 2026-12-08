@@ -54,6 +54,9 @@ static volatile uint32_t now = 0;
 static volatile uint32_t time_elapsed = 0;
 static volatile float fps = 0;
 
+static const uint8_t frame_header[4] = {0xAA, 0xBB, 0xCC, 0xDD};
+static const uint8_t fps_header[4]   = {0xAA, 0xBB, 0xCC, 0xEE};
+
 static volatile uint8_t  frame_done  = 0;   /* 1 = done, 2 = error */
 static volatile uint32_t vsync_count = 0;
 static volatile uint32_t line_count  = 0;
@@ -309,6 +312,7 @@ int main(void)
 	        rgb565_to_gray(frame_buf, gray_buf);
 	        sobel_edges(gray_buf, edge_buf);
 
+	        HAL_UART_Transmit(&huart3, (uint8_t *)frame_header, 4, HAL_MAX_DELAY);
 	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
 	        uint32_t offset = 0;
@@ -329,6 +333,7 @@ int main(void)
 	  int frac =(int)((fps - whole) * 100);
 
 	  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
+	  HAL_UART_Transmit(&huart3, (uint8_t *)fps_header, 4, HAL_MAX_DELAY);
 	  HAL_UART_Transmit(&huart3, &tx, strlen(tx), HAL_MAX_DELAY);
 
     /* USER CODE END WHILE */
