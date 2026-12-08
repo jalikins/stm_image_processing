@@ -54,8 +54,6 @@ static volatile uint32_t now = 0;
 static volatile uint32_t time_elapsed = 0;
 static volatile float fps = 0;
 
-static const uint8_t frame_header[4] = {0xAA, 0xBB, 0xCC, 0xDD};
-static const uint8_t fps_header[4]   = {0xAA, 0xBB, 0xCC, 0xEE};
 
 static volatile uint8_t  frame_done  = 0;   /* 1 = done, 2 = error */
 static volatile uint32_t vsync_count = 0;
@@ -302,6 +300,7 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   static const uint8_t sync_hdr[4] = {0xAA, 0x55, 0xAA, 0x55}; // 4 byte header to keep python aligned
+  static const uint8_t fps_header[4]   = {0xAA, 0x55, 0xAA, 0x66};
   uint32_t start = HAL_GetTick();
   while (1)
   {
@@ -312,7 +311,6 @@ int main(void)
 	        rgb565_to_gray(frame_buf, gray_buf);
 	        sobel_edges(gray_buf, edge_buf);
 
-	        HAL_UART_Transmit(&huart3, (uint8_t *)frame_header, 4, HAL_MAX_DELAY);
 	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
 	        uint32_t offset = 0;
@@ -325,16 +323,22 @@ int main(void)
 	        BSP_LED_Toggle(LED_GREEN);
 	        frame_count++;
 	      }
+
+	  // calculate FPS
 	  now = HAL_GetTick();
 	  time_elapsed = now - start;
 
-	  fps = (float) (frame_count*1000) / time_elapsed;
-	  int whole = (int) fps;
-	  int frac =(int)((fps - whole) * 100);
+	  if (time_elapsed > 0) {
+		  fps = (float) (frame_count*1000) / time_elapsed;
+		  int whole = (int) fps;
+		  int frac =(int)((fps - whole) * 100);
+		  uint8_t len8 = (uint8_t)strlen(tx);
 
-	  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
-	  HAL_UART_Transmit(&huart3, (uint8_t *)fps_header, 4, HAL_MAX_DELAY);
-	  HAL_UART_Transmit(&huart3, &tx, strlen(tx), HAL_MAX_DELAY);
+		  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
+		  HAL_UART_Transmit(&huart3, (uint8_t *) fps_header, 4, HAL_MAX_DELAY);
+		  HAL_UART_Transmit(&huart3, &len8, 1, HAL_MAX_DELAY);
+		  HAL_UART_Transmit(&huart3, (uint8_t *) tx, strlen(tx), HAL_MAX_DELAY);
+	  }
 
     /* USER CODE END WHILE */
 
