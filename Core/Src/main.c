@@ -54,6 +54,9 @@ static uint32_t frame_count = 0;
 static volatile uint32_t now = 0;
 static volatile uint32_t time_elapsed = 0;
 static volatile float fps = 0;
+static volatile uint8_t tick_500ms;
+static volatile uint32_t last_count = 0;
+static volatile uint32_t last_tick  = 0;
 
 // transfer buffer
 static volatile char tx[MAX_STR_LEN];
@@ -113,21 +116,28 @@ static void MX_TIM7_Init(void);
 static volatile uint32_t dcmi_err = 0, dma_err = 0;
 
 static void calculate_fps(void) {
-	  // calculate FPS
-	  now = HAL_GetTick();
-	  time_elapsed = now - start;
+	  static const uint8_t fps_header[4] = {0xAA, 0x55, 0xAA, 0x66};
+	  char tx[MAX_STR_LEN];
 
-	  if (time_elapsed > 0) {
-		  fps = (float) (frame_count*1000) / time_elapsed;
-		  int whole = (int) fps;
-		  int frac =(int)((fps - whole) * 100);
-		  uint8_t len8 = (uint8_t)strlen(tx);
+	  // gets the current tick and calculates difference with previous tick
+	  uint32_t now = HAL_GetTick();
+	  uint32_t dt  = now - last_tick;
+	  if (dt == 0) return;
 
-		  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
-		  HAL_UART_Transmit(&huart3, (uint8_t *) fps_header, 4, HAL_MAX_DELAY);
-		  HAL_UART_Transmit(&huart3, &len8, 1, HAL_MAX_DELAY);
-		  HAL_UART_Transmit(&huart3, (uint8_t *) tx, strlen(tx), HAL_MAX_DELAY);
-	  }
+	  // counts the change in frame count
+	  uint32_t frames = frame_count - last_count;
+	  last_count = frame_count;
+	  last_tick  = now;
+
+	  // calculate the fps
+      uint32_t fps_x100 = (frames * 100000u) / dt;
+      int n = snprintf(tx, sizeof(tx), "fps: %lu.%02lu", (unsigned long)(fps_x100 / 100), (unsigned long)(fps_x100 % 100));
+      if (n <= 0) return;
+      uint8_t len8 = (uint8_t)n;
+
+      HAL_UART_Transmit(&huart3, (uint8_t *)fps_header, 4, HAL_MAX_DELAY);
+      HAL_UART_Transmit(&huart3, &len8, 1, HAL_MAX_DELAY);
+      HAL_UART_Transmit(&huart3, (uint8_t *)tx, len8, HAL_MAX_DELAY);
 }
 
 static int capture_frame(void)
@@ -335,7 +345,7 @@ int main(void)
 	  if (capture_frame() == 0)
 	      {
 	        rgb565_to_gray(frame_buf, gray_buf);
-	        sobel_edges(gray_buf, edge_buf);
+//	        sobel_edges(gray_buf, edge_buf);
 
 //	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
@@ -349,6 +359,12 @@ int main(void)
 	        BSP_LED_Toggle(LED_GREEN);
 	        frame_count++;
 	      }
+
+	  if (tick_500ms)
+	  {
+	    tick_500ms = 0;
+	    calculate_fps();
+	  }
 
 
 
@@ -646,7 +662,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
   if (htim->Instance == TIM7)
   {
-	  calculate_fps();
+	  tick_500ms = 1 ;
   }
 }
 /* USER CODE END 4 */
