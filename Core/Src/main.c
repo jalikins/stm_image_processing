@@ -309,27 +309,27 @@ int main(void)
 	        rgb565_to_gray(frame_buf, gray_buf);
 	        sobel_edges(gray_buf, edge_buf);
 
-	        HAL_UART_Transmit_DMA(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
+	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
 	        uint32_t offset = 0;
 	        while (offset < GRAY_BYTES)
 	        {
 	          uint16_t chunk = (GRAY_BYTES - offset > 32768) ? 32768 : (uint16_t)(GRAY_BYTES - offset);
-	          HAL_UART_Transmit_DMA(&huart3, &gray_buf[offset], chunk, HAL_MAX_DELAY);
+	          HAL_UART_Transmit(&huart3, &edge_buf[offset], chunk, HAL_MAX_DELAY);
 	          offset += chunk;
 	        }
 	        BSP_LED_Toggle(LED_GREEN);
+	        frame_count++;
 	      }
-	  frame_count++;
 	  now = HAL_GetTick();
 	  time_elapsed = now - start;
 
-	  fps = (float) frame_count / (time_elapsed * 1000);
+	  fps = (float) (frame_count*1000) / time_elapsed;
 	  int whole = (int) fps;
 	  int frac =(int)((fps - whole) * 100);
 
 	  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
-	  HAL_UART_Transmit_DMA(&huart3, &tx, sizeof(tx), HAL_MAX_DELAY);
+	  HAL_UART_Transmit(&huart3, &tx, strlen(tx), HAL_MAX_DELAY);
 
     /* USER CODE END WHILE */
 
