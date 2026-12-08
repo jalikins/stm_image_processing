@@ -34,7 +34,7 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 # define DEV_ADR (uint16_t) 0x30
-
+#define MAX_STR_LEN 32
 #define IMG_W        320
 #define IMG_H        240
 #define FRAME_BYTES  (IMG_W * IMG_H * 2)   /* RGB565 */
@@ -47,6 +47,12 @@ static uint8_t frame_buf[FRAME_BYTES];
 // edge detection
 static uint8_t gray_buf[GRAY_BYTES];
 static uint8_t edge_buf[GRAY_BYTES];
+
+// frame count
+static uint32_t frame_count = 0;
+static volatile uint32_t now = 0;
+static volatile uint32_t time_elapsed = 0;
+static volatile float fps = 0;
 
 static volatile uint8_t  frame_done  = 0;   /* 1 = done, 2 = error */
 static volatile uint32_t vsync_count = 0;
@@ -226,6 +232,7 @@ int main(void)
   /* USER CODE BEGIN 1 */
 	SCB_EnableICache();
 	SCB_EnableDCache();
+	char tx[MAX_STR_LEN];
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -292,6 +299,7 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   static const uint8_t sync_hdr[4] = {0xAA, 0x55, 0xAA, 0x55}; // 4 byte header to keep python aligned
+  uint32_t start = HAL_GetTick();
   while (1)
   {
 
@@ -299,19 +307,30 @@ int main(void)
 	  if (capture_frame() == 0)
 	      {
 	        rgb565_to_gray(frame_buf, gray_buf);
-	        //sobel_edges(gray_buf, edge_buf);
+	        sobel_edges(gray_buf, edge_buf);
 
-	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
+	        HAL_UART_Transmit_DMA(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
 	        uint32_t offset = 0;
 	        while (offset < GRAY_BYTES)
 	        {
 	          uint16_t chunk = (GRAY_BYTES - offset > 32768) ? 32768 : (uint16_t)(GRAY_BYTES - offset);
-	          HAL_UART_Transmit(&huart3, &gray_buf[offset], chunk, HAL_MAX_DELAY);
+	          HAL_UART_Transmit_DMA(&huart3, &gray_buf[offset], chunk, HAL_MAX_DELAY);
 	          offset += chunk;
 	        }
 	        BSP_LED_Toggle(LED_GREEN);
 	      }
+	  frame_count++;
+	  now = HAL_GetTick();
+	  time_elapsed = now - start;
+
+	  fps = (float) frame_count / (time_elapsed * 1000);
+	  int whole = (int) fps;
+	  int frac =(int)((fps - whole) * 100);
+
+	  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
+	  HAL_UART_Transmit_DMA(&huart3, &gray_buf[offset], chunk, HAL_MAX_DELAY);
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
