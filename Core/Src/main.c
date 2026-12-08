@@ -329,7 +329,7 @@ int main(void)
 	  int frac =(int)((fps - whole) * 100);
 
 	  snprintf(tx, sizeof(tx), "fps: %d.%02d", whole, frac);
-	  HAL_UART_Transmit_DMA(&huart3, &gray_buf[offset], chunk, HAL_MAX_DELAY);
+	  HAL_UART_Transmit_DMA(&huart3, &tx, sizeof(tx), HAL_MAX_DELAY);
 
     /* USER CODE END WHILE */
 
