@@ -23,7 +23,12 @@
 /* USER CODE BEGIN Includes */
 #include "stdio.h"
 #include "string.h"
+#include "stdlib.h"
+#include "stdint.h"
 #include "ov2640.h"
+
+#define GS_NO_STDLIB
+#include "grayskull.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -96,6 +101,12 @@ UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
 uint32_t i = 0;
+
+// Benchmarking 
+volatile uint32_t processing_time = 0;
+volatile float average_time = 0;
+uint32_t total_time = 0;
+volatile uint32_t benchmark_count = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -261,6 +272,140 @@ static void sobel_edges(const uint8_t *src_gray, uint8_t *dst_edge)
 	  }
 }
 
+// 3x3 convolution helper
+__attribute__((optimize("O3")))
+static int kernel_response(const uint8_t *src_gray, int x, int y, const int kernel[3][3]) {
+  int sum = 0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      int pixel = src_gray[(y + dy) * IMG_W + (x + dx)];
+      sum += pixel * kernel[dy + 1][dx + 1];
+    }
+  }
+  return sum;
+}
+
+// Prewitt
+__attribute__((optimize("O3")))
+static void prewitt_edges(const uint8_t *src_gray, uint8_t *dst_edge) {
+  const int kernel_x[3][3] = {
+    {-1, 0, 1},
+    {-1, 0, 1},
+    {-1, 0, 1}
+  };
+  const int kernel_y[3][3] = {
+    {-1, -1, -1},
+    { 0,  0,  0},
+    { 1,  1,  1}
+  };
+  memset(dst_edge, 0, GRAY_BYTES);
+  for (uint32_t y = 1; y < (IMG_H - 1); y++) {
+    for (uint32_t x = 1; x < (IMG_W - 1); x++) {
+      int gx = kernel_response(src_gray, x, y, kernel_x);
+      int gy = kernel_response(src_gray, x, y, kernel_y);
+      int mag = abs(gx) + abs(gy);
+      dst_edge[y * IMG_W + x] = (mag > EDGE_THRESH) ? 255U : 0U;
+    }
+  }
+}
+
+// Roberts
+__attribute__((optimize("O3")))
+static void roberts_edges(const uint8_t *src_gray, uint8_t *dst_edge) {
+  memset(dst_edge, 0, GRAY_BYTES);
+  for (uint32_t y = 0; y < (IMG_H - 1); y++) {
+    for (uint32_t x = 0; x < (IMG_W - 1); x++) {
+      int p00 = src_gray[y * IMG_W + x];
+      int p01 = src_gray[y * IMG_W + x + 1];
+      int p10 = src_gray[(y + 1) * IMG_W + x];
+      int p11 = src_gray[(y + 1) * IMG_W + x + 1];
+      int gx = p00 - p11;
+      int gy = p01 - p10;
+      int mag = abs(gx) + abs(gy);
+      dst_edge[y * IMG_W + x] = (mag > EDGE_THRESH) ? 255U : 0U;
+    }
+  }
+}
+
+// Laplacian
+__attribute__((optimize("O3")))
+static void laplacian_edges(const uint8_t *src_gray, uint8_t *dst_edge) {
+  const int kernel[3][3] = {
+    {0,  1, 0},
+    {1, -4, 1},
+    {0,  1, 0}
+  };
+  memset(dst_edge, 0, GRAY_BYTES);
+  for (uint32_t y = 1; y < (IMG_H - 1); y++) {
+    for (uint32_t x = 1; x < (IMG_W - 1); x++) {
+      int mag = abs(kernel_response(src_gray, x, y, kernel));
+      dst_edge[y * IMG_W + x] = (mag > EDGE_THRESH) ? 255U : 0U;
+    }
+  }
+}
+
+// Blur ------------------------------------------------------------------------
+__attribute__((optimize("O3")))
+static void apply_kernel(const uint8_t *src_gray, uint8_t *dst_edge, const int kernel[3][3], int divisor) {
+  memcpy(dst_edge, src_gray, GRAY_BYTES);
+  for (uint32_t y = 1; y < (IMG_H - 1); y++) {
+    for (uint32_t x = 1; x < (IMG_W - 1); x++) {
+      int value = kernel_response(src_gray, x, y, kernel);
+      value /= divisor;
+      dst_edge[y * IMG_W + x] = (uint8_t)value;
+    }
+  }
+}
+
+// Box blur 
+__attribute__((optimize("O3")))
+static void box_blur(const uint8_t *src_gray, uint8_t *dst_edge) {
+  const int kernel[3][3] = {
+    {1, 1, 1},
+    {1, 1, 1},
+    {1, 1, 1}
+  };
+  apply_kernel(src_gray, dst_edge, kernel, 9);
+}
+
+// Gaussian blur
+__attribute__((optimize("O3")))
+static void gaussian_blur(const uint8_t *src_gray, uint8_t *dst_edge) {
+  const int kernel[3][3] = {
+    {1, 2, 1},
+    {2, 4, 2},
+    {1, 2, 1}
+  };
+  apply_kernel(src_gray, dst_edge, kernel, 16);
+}
+
+// Library ---------------------------------------------------------------------
+// Library Sobel
+__attribute__((optimize("O3")))
+static void library_sobel(uint8_t *src_gray, uint8_t *dst_edge) {
+  struct gs_image input = {IMG_W, IMG_H, src_gray};
+  struct gs_image output = {IMG_W, IMG_H, dst_edge};
+  memset(dst_edge, 0, GRAY_BYTES);
+  gs_sobel(output, input);
+  gs_threshold(output, EDGE_THRESH / 2);
+}
+
+// Library box blur
+__attribute__((optimize("O3")))
+static void library_box_blur(uint8_t *src_gray, uint8_t *dst_edge) {
+  struct gs_image input = {IMG_W, IMG_H, src_gray};
+  struct gs_image output = {IMG_W, IMG_H, dst_edge};
+  gs_blur(output, input, 1);
+}
+
+// Library Gaussian blur
+__attribute__((optimize("O3")))
+static void library_gaussian_blur(uint8_t *src_gray, uint8_t *dst_edge) {
+  struct gs_image input = {IMG_W, IMG_H, src_gray};
+  struct gs_image output = {IMG_W, IMG_H, dst_edge};
+  gs_filter(output, input, gs_blur_gaussian, 16);
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -345,15 +490,41 @@ int main(void)
 	  if (capture_frame() == 0)
 	      {
 	        rgb565_to_gray(frame_buf, gray_buf);
-//	        sobel_edges(gray_buf, edge_buf);
+          // memcpy(edge_buf, gray_buf, GRAY_BYTES);
+          uint32_t start_time = HAL_GetTick();
 
-//	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
+          // Custom Edge Detection 
+//	        sobel_edges(gray_buf, edge_buf);
+//          prewitt_edges(gray_buf, edge_buf);
+//          roberts_edges(gray_buf, edge_buf);
+//          laplacian_edges(gray_buf, edge_buf);
+          
+          // Custom Noise Reduction
+//          box_blur(gray_buf, edge_buf);
+//          gaussian_blur(gray_buf, edge_buf);
+
+          // Library Implementation 
+//          library_sobel(gray_buf, edge_buf);
+//          library_box_blur(gray_buf, edge_buf);
+//          library_gaussian_blur(gray_buf, edge_buf);
+
+          // Calculate processing time
+          processing_time = HAL_GetTick() - start_time;
+
+          // Calculate average
+          if (benchmark_count < 50) {
+            total_time += processing_time;
+            benchmark_count++;
+            average_time = (float)total_time / benchmark_count;
+          }
+
+	        HAL_UART_Transmit(&huart3, (uint8_t *)sync_hdr, 4, HAL_MAX_DELAY);
 
 	        uint32_t offset = 0;
 	        while (offset < GRAY_BYTES)
 	        {
 	          uint16_t chunk = (GRAY_BYTES - offset > 32768) ? 32768 : (uint16_t)(GRAY_BYTES - offset);
-//	          HAL_UART_Transmit(&huart3, &edge_buf[offset], chunk, HAL_MAX_DELAY);
+	          HAL_UART_Transmit(&huart3, &edge_buf[offset], chunk, HAL_MAX_DELAY);
 	          offset += chunk;
 	        }
 	        BSP_LED_Toggle(LED_GREEN);
